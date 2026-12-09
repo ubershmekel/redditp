@@ -2676,3 +2676,243 @@ test("Tab cycles focus inside the presentation instead of the page behind it", a
     expect(insideDialog).toBe(true);
   }
 });
+
+function filterPost(id, title, url) {
+  return `<div class="thing link" data-fullname="t3_${id}" data-url="${url}" data-permalink="/r/test/comments/${id}/post/"><a class="title">${title}</a></div>`;
+}
+
+async function toggleSettings(page, labels) {
+  await page
+    .getByRole("button", { name: "Open presentation settings" })
+    .click();
+  for (const label of labels) await page.getByLabel(label).click();
+  await page
+    .getByRole("button", { name: "Close presentation settings" })
+    .click();
+}
+
+test("post type filters skip images, videos, text, and galleries", async ({
+  page,
+}) => {
+  await page.route("https://preview.redd.it/**", (route) =>
+    route.fulfill({
+      contentType: "image/svg+xml",
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600"/>',
+    }),
+  );
+  await page.route("https://i.redd.it/**", (route) =>
+    route.fulfill({
+      contentType: "image/svg+xml",
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600"/>',
+    }),
+  );
+  await page.route("https://example.com/**", (route) => route.abort());
+  await page.route("https://www.reddit.com/filter-test", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: [
+        filterPost("img", "Image post", "https://i.redd.it/filter.jpg"),
+        filterPost("vid", "Video post", "https://example.com/clip.mp4"),
+        filterPost("txt", "Link post", "https://example.com/article"),
+        oldGalleryPost(),
+        filterPost("vid2", "Last video", "https://example.com/last.mp4"),
+      ].join(""),
+    }),
+  );
+  await page.goto("https://www.reddit.com/filter-test");
+  await page.addStyleTag({ path: extensionStyles });
+  await page.addScriptTag({ path: extensionScript });
+  await expect(page.locator(".redditp__count")).toHaveText("1 / 5");
+
+  // Hiding the current image moves on to the next post that is shown, and
+  // gallery images count as images.
+  await toggleSettings(page, ["Skip image posts"]);
+  await expect(page.locator(".redditp__title")).toHaveText("Video post");
+  await expect(page.locator(".redditp__count")).toHaveText("1 / 3");
+
+  // Hiding other posts keeps the current slide without rendering it again.
+  // The aborted video has fallen back to its card by now.
+  const slideContent = page.locator(".redditp__media .redditp__link-card");
+  await expect(slideContent).toBeVisible();
+  const shownContent = await slideContent.elementHandle();
+  await toggleSettings(page, ["Skip text and link-only posts"]);
+  await expect(page.locator(".redditp__count")).toHaveText("1 / 2");
+  expect(
+    await shownContent.evaluate(
+      (element) => element === document.querySelector(".redditp__media > *"),
+    ),
+  ).toBe(true);
+  await page.keyboard.press("ArrowRight");
+  await expect(page.locator(".redditp__title")).toHaveText("Last video");
+  // The last post also starts loading more, which the count mentions.
+  await expect(page.locator(".redditp__count")).toHaveText(/^2 \/ 2/);
+
+  await toggleSettings(page, [
+    "Skip image posts",
+    "Skip text and link-only posts",
+    "Show only the first slide of a gallery",
+  ]);
+  await expect(page.locator(".redditp__count")).toHaveText(/^5 \/ 5/);
+  await page.keyboard.press("ArrowLeft");
+  await expect(page.locator(".redditp__title")).toHaveText("Apple pie gallery");
+  await expect(page.locator(".redditp__gallery")).toHaveText("(1/5)");
+  await page.keyboard.press("ArrowLeft");
+  await expect(page.locator(".redditp__title")).toHaveText("Link post");
+
+  await toggleSettings(page, ["Skip galleries", "Skip video posts"]);
+  await expect(page.locator(".redditp__count")).toHaveText(/^2 \/ 2/);
+  await page.keyboard.press("ArrowLeft");
+  await expect(page.locator(".redditp__title")).toHaveText("Image post");
+
+  const saved = await page.evaluate(() =>
+    JSON.parse(localStorage.getItem("redditpPresentationSettings")),
+  );
+  expect(saved).toMatchObject({
+    skipImages: false,
+    skipVideos: true,
+    skipText: false,
+    skipGalleries: true,
+    galleryFirstOnly: true,
+  });
+});
+
+test("a feed with no matching posts keeps loading and keeps settings reachable", async ({
+  page,
+}) => {
+  await page.route("https://i.redd.it/**", (route) => route.abort());
+  await page.route("https://example.com/**", (route) => route.abort());
+  await page.route("https://www.reddit.com/filter-feed", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: `<shreddit-post id="t3_pic" post-title="Only a picture" content-href="https://i.redd.it/only.jpg" permalink="/r/pics/comments/pic/post/"></shreddit-post>
+        <div style="height: 4000px"></div>`,
+    }),
+  );
+  await page.goto("https://www.reddit.com/filter-feed");
+  await page.evaluate(() =>
+    localStorage.setItem(
+      "redditpPresentationSettings",
+      JSON.stringify({ skipImages: true }),
+    ),
+  );
+  await page.addStyleTag({ path: extensionStyles });
+  await page.addScriptTag({ path: extensionScript });
+
+  await expect(page.locator(".redditp__empty h2")).toHaveText(
+    "No posts match your filters",
+  );
+  await expect(page.locator(".redditp__count")).toHaveText(
+    "0 posts · loading more",
+  );
+  await expect(page.locator(".redditp__empty p")).toHaveText(
+    "Your filters hide the 1 post loaded so far. Looking further down the feed…",
+  );
+  await expect(
+    page.getByRole("button", { name: "Open presentation settings" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Remove all filters" }),
+  ).toBeVisible();
+
+  // Posts that are still filtered out restart the wait for a match.
+  await page.evaluate(() => {
+    document.body.insertAdjacentHTML(
+      "beforeend",
+      `<shreddit-post id="t3_pic2" post-title="Another picture" content-href="https://i.redd.it/another.jpg" permalink="/r/pics/comments/pic2/post/"></shreddit-post>`,
+    );
+  });
+  await expect(page.locator(".redditp__empty p")).toContainText(
+    "hide all 2 posts loaded",
+  );
+  await page.evaluate(() => {
+    document.body.insertAdjacentHTML(
+      "beforeend",
+      `<shreddit-post id="t3_clip" post-title="Matching video" content-href="https://example.com/match.mp4" permalink="/r/videos/comments/clip/post/"></shreddit-post>`,
+    );
+  });
+  await expect(page.locator(".redditp__title")).toHaveText("Matching video");
+  await expect(page.locator(".redditp__empty")).toBeHidden();
+
+  await toggleSettings(page, ["Skip image posts"]);
+  await expect(page.locator(".redditp__title")).toHaveText("Matching video");
+  await expect(page.locator(".redditp__count")).toHaveText(/^3 \/ 3/);
+});
+
+test("Remove all filters shows the posts the filters were hiding", async ({
+  page,
+}) => {
+  await page.route("https://i.redd.it/**", (route) =>
+    route.fulfill({
+      contentType: "image/svg+xml",
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600"/>',
+    }),
+  );
+  await page.route("https://www.reddit.com/filter-clear", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: `<shreddit-post id="t3_a" post-title="First hidden picture" content-href="https://i.redd.it/a.jpg" permalink="/r/pics/comments/a/post/"></shreddit-post>
+        <shreddit-post id="t3_b" post-title="Second hidden picture" content-href="https://i.redd.it/b.jpg" permalink="/r/pics/comments/b/post/"></shreddit-post>`,
+    }),
+  );
+  await page.goto("https://www.reddit.com/filter-clear");
+  await page.evaluate(() =>
+    localStorage.setItem(
+      "redditpPresentationSettings",
+      JSON.stringify({ skipImages: true, skipGalleries: true }),
+    ),
+  );
+  await page.addStyleTag({ path: extensionStyles });
+  await page.addScriptTag({ path: extensionScript });
+  await expect(page.locator(".redditp__empty p")).toContainText(
+    "Your filters hide all 2 posts loaded so far.",
+  );
+
+  await page.getByRole("button", { name: "Remove all filters" }).click();
+  await expect(page.locator(".redditp__title")).toHaveText(
+    "First hidden picture",
+  );
+  await expect(page.locator(".redditp__count")).toHaveText("1 / 2");
+  await expect(page.locator(".redditp__empty")).toBeHidden();
+  await expect(
+    page.getByRole("button", { name: "Open presentation settings" }),
+  ).toBeFocused();
+  const saved = await page.evaluate(() =>
+    JSON.parse(localStorage.getItem("redditpPresentationSettings")),
+  );
+  expect(saved).toMatchObject({
+    skipImages: false,
+    skipVideos: false,
+    skipText: false,
+    skipGalleries: false,
+    galleryFirstOnly: false,
+  });
+});
+
+test("post type filters do not hide a single post the viewer opened", async ({
+  page,
+}) => {
+  await page.route("https://i.redd.it/**", (route) =>
+    route.fulfill({
+      contentType: "image/svg+xml",
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600"/>',
+    }),
+  );
+  const post = "https://www.reddit.com/r/pics/comments/single/post/";
+  await page.route(post, (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: `<shreddit-post id="t3_single" post-title="Opened picture" content-href="https://i.redd.it/single.jpg" permalink="/r/pics/comments/single/post/"></shreddit-post>`,
+    }),
+  );
+  await page.goto(post);
+  await page.evaluate(() =>
+    localStorage.setItem(
+      "redditpPresentationSettings",
+      JSON.stringify({ skipImages: true }),
+    ),
+  );
+  await page.addStyleTag({ path: extensionStyles });
+  await page.addScriptTag({ path: extensionScript });
+  await expect(page.locator(".redditp__title")).toHaveText("Opened picture");
+  await expect(page.locator(".redditp__image")).toBeVisible();
+});

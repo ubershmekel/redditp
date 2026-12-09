@@ -4,27 +4,15 @@
   "version": "0.5.6",
   "description": "Turn the Reddit page you are browsing into a media slideshow.",
   "homepage_url": "https://redditp.com/",
-  "permissions": [
-    "activeTab",
-    "scripting",
-    "storage"
-  ],
-  "host_permissions": [
-    "https://reddit.com/*",
-    "https://*.reddit.com/*"
-  ],
+  "permissions": ["activeTab", "scripting", "storage"],
+  "host_permissions": ["https://reddit.com/*", "https://*.reddit.com/*"],
   "background": {
     "service_worker": "background.js"
   },
   "content_scripts": [
     {
-      "matches": [
-        "https://reddit.com/*",
-        "https://*.reddit.com/*"
-      ],
-      "js": [
-        "auto-activate.js"
-      ],
+      "matches": ["https://reddit.com/*", "https://*.reddit.com/*"],
+      "js": ["auto-activate.js"],
       "run_at": "document_idle"
     }
   ],

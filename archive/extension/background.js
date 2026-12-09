@@ -346,7 +346,9 @@ function listingKey(urlPath) {
 
 function isDeadEntry(entry) {
   return (
-    !!entry && !entry.ok && (entry.error || "").startsWith("Reddit error response")
+    !!entry &&
+    !entry.ok &&
+    (entry.error || "").startsWith("Reddit error response")
   );
 }
 
@@ -354,7 +356,9 @@ const DEAD_FOLDER = "redditp-snapshot-dead";
 
 // "/r/Creampie/top/.json?t=all" -> "r-creampie.json", one per subreddit.
 function deadMarkerName(urlPath) {
-  return pathToFilename(`${listingKey(urlPath)}/.json`).split("/").pop();
+  return pathToFilename(`${listingKey(urlPath)}/.json`)
+    .split("/")
+    .pop();
 }
 
 async function deadMarkerDownloads() {
@@ -426,7 +430,9 @@ async function seedManifestFromArchive() {
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     ({ entries } = await response.json());
   } catch (err) {
-    await appendLog(`WARN could not load archive manifest.json: ${err.message}`);
+    await appendLog(
+      `WARN could not load archive manifest.json: ${err.message}`,
+    );
     return;
   }
   let added = 0;

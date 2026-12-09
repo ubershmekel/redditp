@@ -52,10 +52,35 @@
     showClose: true,
     showControls: true,
     sound: false,
+    skipImages: false,
+    skipVideos: false,
+    skipText: false,
+    skipGalleries: false,
+    galleryFirstOnly: false,
   };
+  // Changing any of these rebuilds the visible slide list from allSlides.
+  const FILTER_SETTINGS = [
+    "skipImages",
+    "skipVideos",
+    "skipText",
+    "skipGalleries",
+    "galleryFirstOnly",
+  ];
+  const VIDEO_KINDS = [
+    "video",
+    "native-video",
+    "pending-native-video",
+    "embed",
+  ];
+  // How far loading may go past posts the filters hide before giving up and
+  // wrapping, so a filter that matches nothing cannot walk a feed forever.
+  const MAX_FILTERED_PAGES = 5;
+  const MAX_FILTERED_SCROLL_ATTEMPTS = 75;
   const state = {
     open: false,
     opening: false,
+    // Every slide read from the page; slides is the part the filters show.
+    allSlides: [],
     slides: [],
     index: 0,
     autoTimer: null,
@@ -876,21 +901,32 @@
         }),
       );
 
-      const slideIndex = state.slides.findIndex(
-        (candidate) =>
-          candidate.needsEnrichment &&
-          (candidate.postKey || candidate.commentsUrl) === key,
-      );
+      const isPending = (candidate) =>
+        candidate.needsEnrichment &&
+        (candidate.postKey || candidate.commentsUrl) === key;
+      const rawIndex = state.allSlides.findIndex(isPending);
+      if (rawIndex < 0) return;
+      state.allSlides.splice(rawIndex, 1, ...replacements);
+      state.enrichments.set(key, "done");
+      const slideIndex = state.slides.findIndex(isPending);
       if (slideIndex < 0) return;
+      // Now that the post's real type is known, the filters may hide it.
+      const shown = replacements.filter(slideVisible);
       const wasCurrent = state.index === slideIndex;
       if (slideIndex < state.index) {
-        state.index += replacements.length - 1;
+        state.index += shown.length - 1;
       }
-      state.slides.splice(slideIndex, 1, ...replacements);
-      state.enrichments.set(key, "done");
+      state.slides.splice(slideIndex, 1, ...shown);
       if (wasCurrent && state.open) {
-        state.index = slideIndex;
-        render();
+        if (slideIndex < state.slides.length) {
+          state.index = slideIndex;
+          render();
+        } else {
+          // The hidden post was the last one; look for the next match.
+          state.index = Math.max(0, state.slides.length - 1);
+          render();
+          void loadMoreAtEnd(true);
+        }
       }
     } catch (_error) {
       // Keep the visible thumbnail/link card and allow another attempt if the
@@ -996,7 +1032,14 @@
     "",
     "Scroll Reddit to load some posts, then try presentation mode again.",
   );
-  empty.append(emptyTitle, emptyText);
+  const clearFiltersButton = element(
+    "button",
+    "redditp__clear-filters",
+    "Remove all filters",
+  );
+  clearFiltersButton.type = "button";
+  clearFiltersButton.hidden = true;
+  empty.append(emptyTitle, emptyText, clearFiltersButton);
   stage.append(mediaBox, empty);
 
   const count = element("div", "redditp__count", "");
@@ -1170,6 +1213,19 @@
       "redditp__setting-hint",
       "Includes GIFs played as videos. Animated images and embedded players use the slide timer.",
     ),
+    checkboxSetting("skipImages", "Skip image posts"),
+    checkboxSetting("skipVideos", "Skip video posts"),
+    checkboxSetting("skipText", "Skip text and link-only posts"),
+    checkboxSetting("skipGalleries", "Skip galleries"),
+    checkboxSetting(
+      "galleryFirstOnly",
+      "Show only the first slide of a gallery",
+    ),
+    element(
+      "p",
+      "redditp__setting-hint",
+      "Videos include GIFs played as videos and embedded players. These filters apply to feeds, not to a single post you opened.",
+    ),
     checkboxSetting("showDetails", "Show the title panel"),
     checkboxSetting("showArrows", "Show previous and next arrows"),
     checkboxSetting(
@@ -1341,9 +1397,23 @@
 
   function syncPresentationUi() {
     const hasSlides = state.slides.length > 0;
+    // Posts exist but the filters hide them all. Keep the controls, whose
+    // gear opens the settings, so the filters can be changed back.
+    const allFiltered = !hasSlides && state.allSlides.length > 0;
+    if (allFiltered) {
+      const hidden = new Set(state.allSlides.map(postIdentity)).size;
+      emptyTitle.textContent = "No posts match your filters";
+      emptyText.textContent =
+        `Your filters hide ${hidden === 1 ? "the 1 post" : `all ${hidden} posts`} loaded so far. ` +
+        (state.loadingMore
+          ? "Looking further down the feed…"
+          : "Scroll Reddit to load more posts, or change the filters.");
+    }
+    clearFiltersButton.hidden = !allFiltered;
     empty.hidden = hasSlides;
     details.hidden = !hasSlides || !state.settings.showDetails;
-    controls.hidden = !hasSlides;
+    controls.hidden = !hasSlides && !allFiltered;
+    if (!hasSlides) sourceLink.hidden = commentsLink.hidden = true;
     prevButton.hidden = nextButton.hidden =
       !hasSlides || !state.settings.showArrows;
     prevButton.disabled = !hasSlides || state.index === 0;
@@ -1382,7 +1452,7 @@
   // "(2/7)" counter while the post number stays put.
   function updateCount(loading) {
     if (!state.slides.length) {
-      count.textContent = "0 posts";
+      count.textContent = `0 posts${loading ? " · loading more" : ""}`;
       return;
     }
     let current = 0;
@@ -1595,8 +1665,9 @@
     return start;
   }
 
+  // With every post filtered out there is nothing before the end of the feed.
   function isOnLastPost() {
-    return state.slides.length > 0 && state.index >= lastPostStart();
+    return !state.slides.length || state.index >= lastPostStart();
   }
 
   function postIdentity(slide) {
@@ -1605,13 +1676,67 @@
     return `fallback:${slide.title}|${slide.sourceUrl}`;
   }
 
+  // The post type filters from the settings panel. A slide still waiting for
+  // its post page has an unknown type, so it stays until enrichSlide knows.
+  // A single post page is one post the viewer chose, so nothing is hidden.
+  function slideVisible(slide) {
+    if (isSinglePostPage()) return true;
+    const settings = state.settings;
+    if (slide.galleryItem) {
+      if (settings.skipGalleries) return false;
+      if (settings.galleryFirstOnly && slide.galleryItem > 1) return false;
+    }
+    if (slide.needsEnrichment) return true;
+    if (slide.kind === "image") return !settings.skipImages;
+    if (VIDEO_KINDS.includes(slide.kind)) return !settings.skipVideos;
+    return !settings.skipText;
+  }
+
+  // Rebuild the visible slides after a filter changes. Stay on the current
+  // slide when it is still shown, otherwise go to the next one that is.
+  function applySlideFilters() {
+    const current = state.slides[state.index];
+    const currentRawIndex = current ? state.allSlides.indexOf(current) : -1;
+    // A load in flight counts on the old list; let a fresh one take over.
+    if (state.loadingMore) {
+      state.loadRequest += 1;
+      state.loadingMore = false;
+      state.advanceAfterLoad = false;
+      document.documentElement.style.overflow = "hidden";
+    }
+    const visible = [];
+    let nextIndex = -1;
+    state.allSlides.forEach((slide, rawIndex) => {
+      if (!slideVisible(slide)) return;
+      if (nextIndex < 0 && rawIndex >= currentRawIndex) {
+        nextIndex = visible.length;
+      }
+      visible.push(slide);
+    });
+    state.slides = visible;
+    if (current && state.slides[nextIndex] === current) {
+      state.index = nextIndex;
+      // Same slide: leave its image or video playing.
+      syncPresentationUi();
+      if (!isSinglePostPage() && isOnLastPost()) void loadMoreAtEnd(false);
+      return;
+    }
+    const pastEnd = nextIndex < 0;
+    state.index = pastEnd ? Math.max(0, visible.length - 1) : nextIndex;
+    render();
+    if (pastEnd) void loadMoreAtEnd(true);
+  }
+
   function appendNewPosts(root) {
-    const existingPosts = new Set(state.slides.map(postIdentity));
+    const existingPosts = new Set(state.allSlides.map(postIdentity));
     const additions = extractSlides(root).filter(
       (slide) => !existingPosts.has(postIdentity(slide)),
     );
-    if (additions.length) state.slides.push(...additions);
-    return additions.length;
+    if (additions.length) state.allSlides.push(...additions);
+    const shown = additions.filter(slideVisible);
+    if (shown.length) state.slides.push(...shown);
+    // found counts posts the filters hid, so loading knows to keep going.
+    return { found: additions.length, shown: shown.length };
   }
 
   function wait(milliseconds) {
@@ -1631,29 +1756,54 @@
     state.loadingMore = true;
     state.advanceAfterLoad = Boolean(advanceWhenReady);
     const request = ++state.loadRequest;
-    updateCount(true);
+    syncPresentationUi();
 
-    let added = appendNewPosts(document);
+    const hadSlides = state.slides.length > 0;
+    let added = appendNewPosts(document).shown;
     try {
       if (!added && state.nextPageUrl) {
-        try {
-          const doc = await fetchRedditDocument(state.nextPageUrl);
-          if (!state.open || request !== state.loadRequest) return;
-          state.nextPageUrl = nextPageUrl(doc);
-          added = appendNewPosts(doc);
-        } catch (_error) {
-          // Reddit may rate-limit or return a challenge page. Wrap as at the
-          // end of the listing and try this page again the next time around.
+        // Fetch one page, and more only while the filters hide every post
+        // found; without filters a page always shows what it found.
+        for (
+          let page = 0;
+          page < MAX_FILTERED_PAGES && !added && state.nextPageUrl;
+          page += 1
+        ) {
+          let result;
+          try {
+            const doc = await fetchRedditDocument(state.nextPageUrl);
+            if (!state.open || request !== state.loadRequest) return;
+            state.nextPageUrl = nextPageUrl(doc);
+            result = appendNewPosts(doc);
+          } catch (_error) {
+            // Reddit may rate-limit or return a challenge page. Wrap as at the
+            // end of the listing and try this page again the next time around.
+            break;
+          }
+          added = result.shown;
+          if (!result.found) break;
+          if (!added) syncPresentationUi();
         }
       } else if (!added) {
         document.documentElement.style.overflow = state.oldOverflow;
-        for (let attempt = 0; attempt < 20; attempt += 1) {
+        // Give up after 20 scrolls that load nothing. Posts that load but
+        // are all filtered out restart that count, up to a hard limit.
+        let idleAttempts = 0;
+        for (
+          let attempt = 0;
+          attempt < MAX_FILTERED_SCROLL_ATTEMPTS && idleAttempts < 20;
+          attempt += 1
+        ) {
           const scrollingElement = document.scrollingElement;
           window.scrollTo(0, scrollingElement?.scrollHeight || 0);
           await wait(200);
           if (!state.open || request !== state.loadRequest) return;
-          added = appendNewPosts(document);
+          const result = appendNewPosts(document);
+          added = result.shown;
           if (added) break;
+          idleAttempts = result.found ? 0 : idleAttempts + 1;
+          // Keep the hidden-post count current while nothing is shown.
+          if (result.found) syncPresentationUi();
         }
       }
     } finally {
@@ -1667,13 +1817,17 @@
     const shouldAdvance = state.advanceAfterLoad;
     state.advanceAfterLoad = false;
     if (added && shouldAdvance) {
-      state.index += 1;
+      state.index = hadSlides ? state.index + 1 : 0;
       render();
     } else if (!added && shouldAdvance) {
       state.index = 0;
       render();
+    } else if (added && !hadSlides) {
+      // The filters had hidden everything; show the first match found.
+      state.index = 0;
+      render();
     } else {
-      updateCount(false);
+      syncPresentationUi();
     }
   }
 
@@ -1865,6 +2019,8 @@
     if (key === "slideDurationSeconds") scheduleAuto();
     else if (key === "finishMediaOnce" || key === "loopShortMedia") {
       syncMediaPreferences();
+    } else if (FILTER_SETTINGS.includes(key)) {
+      applySlideFilters();
     }
   }
 
@@ -2056,6 +2212,7 @@
     // run's enrichment results no longer refer to anything. Keeping them would
     // make enrichSlide skip every thumbnail it had already upgraded once.
     state.enrichments.clear();
+    state.allSlides = [];
     state.slides = [];
     emptyTitle.textContent = "Preparing Reddit video…";
     emptyText.textContent = "Waiting for Reddit's full-quality player.";
@@ -2065,10 +2222,16 @@
     emptyTitle.textContent = "No posts found on this page";
     emptyText.textContent =
       "Scroll Reddit to load some posts, then try presentation mode again.";
-    state.slides = extractSlides(document);
+    state.allSlides = extractSlides(document);
+    state.slides = state.allSlides.filter(slideVisible);
     state.nextPageUrl = nextPageUrl(document);
     state.index = Math.min(state.index, Math.max(0, state.slides.length - 1));
     render();
+    // render() loads more from the last slide; with every rendered post
+    // filtered out there is no slide, so look further down the feed here.
+    if (!state.slides.length && state.allSlides.length) {
+      void loadMoreAtEnd(true);
+    }
     const initialFocus = closeButton.hidden
       ? state.settings.showControls
         ? settingsButton
@@ -2189,6 +2352,17 @@
   Object.keys(settingCheckboxes).forEach((key) => {
     settingCheckboxes[key].addEventListener("change", () => {
       updateSetting(key, settingCheckboxes[key].checked);
+    });
+  });
+  clearFiltersButton.addEventListener("click", () => {
+    FILTER_SETTINGS.forEach((key) => {
+      state.settings[key] = false;
+    });
+    saveSettings();
+    applySlideFilters();
+    // The button disappears with the empty state; keep focus in the dialog.
+    (state.settings.showControls ? settingsButton : collapseButton).focus({
+      preventScroll: true,
     });
   });
   collapseButton.addEventListener("click", () => {

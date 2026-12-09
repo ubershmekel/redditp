@@ -135,6 +135,20 @@ available. Failed, paused, or blocked videos also fall back to the timer. A
 video that pauses, stalls, or fails after the timer has run out advances after
 one more slide timer.
 
+The gear panel also filters which posts become slides: **Skip image posts**,
+**Skip video posts**, **Skip text and link-only posts**, **Skip galleries**, and
+**Show only the first slide of a gallery**. All are off by default. Videos
+include GIFs served as videos and embedded players such as YouTube. For example,
+turning on the image and text filters leaves a video-only slideshow of the home
+feed. Changing a filter takes effect right away and keeps the current slide when
+it still matches. When every loaded post is filtered out, the slideshow says how
+many posts the filters are hiding, offers a **Remove all filters** button, and
+keeps loading down the feed (up to five old Reddit pages, or about fifteen
+seconds of scrolling) before wrapping. Search results whose type is only known after their post page
+is fetched are shown until that fetch finishes, then skipped if they do not
+match. A single post page (`/comments/…`) ignores the filters, since it is one
+post you chose to open.
+
 These are bare keys only. Any combination holding Ctrl, Cmd, or Alt passes
 through to the browser, so Ctrl+F and friends keep working while presentation
 mode is open.

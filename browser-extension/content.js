@@ -927,6 +927,9 @@
           render();
           void loadMoreAtEnd(true);
         }
+      } else if (state.open) {
+        // A hidden post elsewhere changes the post count around this slide.
+        syncPresentationUi();
       }
     } catch (_error) {
       // Keep the visible thumbnail/link card and allow another attempt if the
@@ -1407,7 +1410,7 @@
         `Your filters hide ${hidden === 1 ? "the 1 post" : `all ${hidden} posts`} loaded so far. ` +
         (state.loadingMore
           ? "Looking further down the feed…"
-          : "Scroll Reddit to load more posts, or change the filters.");
+          : "Press → or swipe to look further down the feed, or change the filters.");
     }
     clearFiltersButton.hidden = !allFiltered;
     empty.hidden = hasSlides;
@@ -1599,7 +1602,11 @@
   }
 
   function move(delta) {
-    if (!state.slides.length) return;
+    if (!state.slides.length) {
+      // Every loaded post is filtered out; next looks further down the feed.
+      if (delta > 0 && state.allSlides.length) void loadMoreAtEnd(true);
+      return;
+    }
     if (delta < 0 && state.index === 0) return;
     if (
       delta > 0 &&
@@ -1695,6 +1702,7 @@
   // Rebuild the visible slides after a filter changes. Stay on the current
   // slide when it is still shown, otherwise go to the next one that is.
   function applySlideFilters() {
+    const previousCount = state.slides.length;
     const current = state.slides[state.index];
     const currentRawIndex = current ? state.allSlides.indexOf(current) : -1;
     // A load in flight counts on the old list; let a fresh one take over.
@@ -1718,6 +1726,7 @@
       state.index = nextIndex;
       // Same slide: leave its image or video playing.
       syncPresentationUi();
+      armAutoIfNewlyMultiple(previousCount);
       if (!isSinglePostPage() && isOnLastPost()) void loadMoreAtEnd(false);
       return;
     }
@@ -1758,7 +1767,8 @@
     const request = ++state.loadRequest;
     syncPresentationUi();
 
-    const hadSlides = state.slides.length > 0;
+    const previousCount = state.slides.length;
+    const hadSlides = previousCount > 0;
     let added = appendNewPosts(document).shown;
     try {
       if (!added && state.nextPageUrl) {
@@ -1828,6 +1838,16 @@
       render();
     } else {
       syncPresentationUi();
+      armAutoIfNewlyMultiple(previousCount);
+    }
+  }
+
+  // Auto-advance arms only with more than one slide, so a lone slide (common
+  // once filters hide most posts) never armed it. Arm it once that changes,
+  // without restarting a timer that is already running.
+  function armAutoIfNewlyMultiple(previousCount) {
+    if (previousCount <= 1 && state.slides.length > 1 && !state.autoTimer) {
+      armAutoTimer();
     }
   }
 

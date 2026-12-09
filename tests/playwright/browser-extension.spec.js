@@ -2916,3 +2916,73 @@ test("post type filters do not hide a single post the viewer opened", async ({
   await expect(page.locator(".redditp__title")).toHaveText("Opened picture");
   await expect(page.locator(".redditp__image")).toBeVisible();
 });
+
+test("next looks further down the feed after filtered loading gives up", async ({
+  page,
+}) => {
+  await page.route("https://i.redd.it/**", (route) => route.abort());
+  await page.route("https://example.com/**", (route) => route.abort());
+  await page.route("https://www.reddit.com/filter-retry", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: `<shreddit-post id="t3_pic" post-title="Only a picture" content-href="https://i.redd.it/only.jpg" permalink="/r/pics/comments/pic/post/"></shreddit-post>`,
+    }),
+  );
+  await page.goto("https://www.reddit.com/filter-retry");
+  await page.evaluate(() =>
+    localStorage.setItem(
+      "redditpPresentationSettings",
+      JSON.stringify({ skipImages: true }),
+    ),
+  );
+  await page.addStyleTag({ path: extensionStyles });
+  await page.addScriptTag({ path: extensionScript });
+
+  // Twenty idle scrolls later, loading stops and says how to look again.
+  await expect(page.locator(".redditp__empty p")).toHaveText(
+    "Your filters hide the 1 post loaded so far. Press → or swipe to look further down the feed, or change the filters.",
+  );
+  await page.evaluate(() => {
+    document.body.insertAdjacentHTML(
+      "beforeend",
+      `<shreddit-post id="t3_clip" post-title="Later video" content-href="https://example.com/later.mp4" permalink="/r/videos/comments/clip/post/"></shreddit-post>`,
+    );
+  });
+  await page.keyboard.press("ArrowRight");
+  await expect(page.locator(".redditp__title")).toHaveText("Later video");
+});
+
+test("auto-advance starts once a filtered feed loads a second slide", async ({
+  page,
+}) => {
+  await page.route("https://i.redd.it/**", (route) => route.abort());
+  await page.route("https://example.com/**", (route) => route.abort());
+  await page.route("https://www.reddit.com/filter-auto", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: `<shreddit-post id="t3_pic" post-title="Hidden picture" content-href="https://i.redd.it/hidden.jpg" permalink="/r/pics/comments/pic/post/"></shreddit-post>
+        <shreddit-post id="t3_first" post-title="First article" content-href="https://example.com/first" permalink="/r/news/comments/first/post/"></shreddit-post>`,
+    }),
+  );
+  await page.goto("https://www.reddit.com/filter-auto");
+  await page.evaluate(() =>
+    localStorage.setItem(
+      "redditpPresentationSettings",
+      JSON.stringify({ skipImages: true, slideDurationSeconds: 1 }),
+    ),
+  );
+  await page.addStyleTag({ path: extensionStyles });
+  await page.addScriptTag({ path: extensionScript });
+  await expect(page.locator(".redditp__title")).toHaveText("First article");
+  await page.keyboard.press("a");
+
+  // The lone slide armed no timer; the slide loaded after it must.
+  await page.evaluate(() => {
+    document.body.insertAdjacentHTML(
+      "beforeend",
+      `<shreddit-post id="t3_second" post-title="Second article" content-href="https://example.com/second" permalink="/r/news/comments/second/post/"></shreddit-post>`,
+    );
+  });
+  await expect(page.locator(".redditp__count")).toHaveText(/^1 \/ 2/);
+  await expect(page.locator(".redditp__title")).toHaveText("Second article");
+});

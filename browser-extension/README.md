@@ -144,10 +144,11 @@ feed. Changing a filter takes effect right away and keeps the current slide when
 it still matches. When every loaded post is filtered out, the slideshow says how
 many posts the filters are hiding, offers a **Remove all filters** button, and
 keeps loading down the feed (up to five old Reddit pages, or about fifteen
-seconds of scrolling) before wrapping. Search results whose type is only known after their post page
-is fetched are shown until that fetch finishes, then skipped if they do not
-match. A single post page (`/comments/…`) ignores the filters, since it is one
-post you chose to open.
+seconds of scrolling) before wrapping. When that finds nothing, → or a swipe
+looks again. Search results whose type is only known after their post page is
+fetched are shown until that fetch finishes, then skipped if they do not match.
+A single post page (`/comments/…`) ignores the filters, since it is one post you
+chose to open.
 
 These are bare keys only. Any combination holding Ctrl, Cmd, or Alt passes
 through to the browser, so Ctrl+F and friends keep working while presentation
